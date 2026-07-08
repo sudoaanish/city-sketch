@@ -54,6 +54,7 @@ City Sketch solves this by running completely client-side in the browser, loadin
 * **High-Quality Print Exports:**
   * **Vector SVG:** Export clean, layered SVG vector layouts projected to canvas pixels—ideal for Pen Plotters (AxiDraw), Laser Cutters, or Illustrator.
   * **Print-Quality PNG:** Render poster outputs directly from vector data, with custom resolution multipliers (up to 4x for 300 DPI poster prints) and transparent background options.
+    * *Note: PNG exports are rasterized client-side directly from the generated SVG. Because text placement, vector paths, scaling, and administrative-boundary crop behavior are naturally more deterministic in SVG, this architecture guarantees 100% pixel-perfect layout parity between both formats.*
 * **Collapsible UI Controls:** Slide the style sidebar away to preview your composition in full screen.
 
 ---
