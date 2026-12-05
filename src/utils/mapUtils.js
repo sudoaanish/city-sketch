@@ -272,8 +272,12 @@ export function applyMapStyles(map, options) {
 // Generate SVG string from current viewport features
 export function generateSVGString(map, theme, textProps, boundaryGeojson) {
   const canvas = map.getCanvas();
-  const width = canvas.width;
-  const height = canvas.height;
+  // Use CSS pixels, not the canvas backing-store size. MapLibre's projection
+  // helpers (project/queryRenderedFeatures) work in CSS pixels, and including
+  // devicePixelRatio here made the exported layout wrong on HiDPI screens and
+  // could push the PNG canvas past the browser's maximum size.
+  const width = canvas.clientWidth || canvas.width;
+  const height = canvas.clientHeight || canvas.height;
   const layers = map.getStyle().layers;
   const queryBox = [[0, 0], [width, height]];
 

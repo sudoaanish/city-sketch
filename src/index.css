@@ -784,6 +784,82 @@ input:checked + .toggle-slider:before {
   text-decoration: underline;
 }
 
+/* Map / WebGL error fallbacks */
+.map-error-overlay,
+.app-crash-fallback {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.map-error-card,
+.crash-card {
+  width: 100%;
+  max-width: 520px;
+  padding: 28px;
+  text-align: left;
+}
+
+.map-error-card h2,
+.crash-card h1 {
+  font-size: 1.4rem;
+  margin-bottom: 12px;
+}
+
+.map-error-card p,
+.crash-card p {
+  font-size: 0.95rem;
+  line-height: 1.55;
+  color: var(--text-secondary-dark);
+}
+
+.map-error-hint {
+  margin-top: 8px;
+}
+
+.map-error-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.map-error-actions .btn-primary {
+  width: auto;
+  flex: 1;
+  padding: 0 20px;
+}
+
+.map-error-actions .btn-secondary {
+  padding: 0 20px;
+}
+
+.error-details {
+  margin-top: 16px;
+  font-size: 0.8rem;
+  color: var(--text-secondary-dark);
+}
+
+.error-details summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+
+.error-details code {
+  display: block;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--panel-border-dark);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 /* Responsive fixes */
 @media (max-width: 768px) {
   .sidebar-controls {

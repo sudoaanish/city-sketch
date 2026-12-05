@@ -20,6 +20,58 @@ const formatCoords = (lat, lon) => {
   return `${Math.abs(lat).toFixed(4)}° ${latDir}, ${Math.abs(lon).toFixed(4)}° ${lonDir}`;
 };
 
+// MapLibre throws a JSON string when WebGL cannot be initialized. Turn that
+// (and context loss) into something we can show in the UI instead of crashing.
+const getMapErrorMessage = (error) => {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  let details = null;
+
+  try {
+    details = JSON.parse(rawMessage);
+  } catch {
+    // Not a MapLibre JSON error; fall through to the plain message.
+  }
+
+  const isWebGL =
+    details?.type === 'webglcontextcreationerror' ||
+    details?.message === 'Failed to initialize WebGL' ||
+    /webgl/i.test(rawMessage) ||
+    /webgl/i.test(details?.statusMessage || '');
+
+  if (isWebGL) {
+    return {
+      title: 'WebGL is unavailable',
+      message:
+        'City Sketch renders maps with WebGL, but your browser could not create a graphics context.',
+      hint:
+        'Reload the page first. If the problem persists, enable “Use graphics acceleration when available” in your browser settings, update your graphics drivers, or try another browser.',
+      raw: details?.statusMessage || details?.message || rawMessage
+    };
+  }
+
+  return {
+    title: 'The map failed to load',
+    message: 'MapLibre could not initialize the map canvas.',
+    hint: 'Reload the page and try selecting the city again.',
+    raw: rawMessage
+  };
+};
+
+// Use the GPU's actual texture limit so large full-screen exports never exceed
+// what the browser can allocate. This is what makes full-screen exports differ
+// from half-screen ones on high-resolution displays. We also cap it at 8192,
+// which every browser/GPU combination supports reliably.
+const getExportMaxDimension = (map) => {
+  try {
+    const canvas = map.getCanvas();
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    const gpuLimit = gl ? gl.getParameter(gl.MAX_TEXTURE_SIZE) : 8192;
+    return Math.min(gpuLimit, 8192);
+  } catch {
+    return 8192;
+  }
+};
+
 export default function App() {
   const [selectedCity, setSelectedCity] = useState(null);
   const [theme, setTheme] = useState({ ...PRESETS[0] }); // Initialize to Midnight Slate
@@ -39,6 +91,7 @@ export default function App() {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [exportScale, setExportScale] = useState(4); // Defaults to 4x (Ultra-DPI 300 print resolution)
   const [exportTransparent, setExportTransparent] = useState(false);
+  const [mapError, setMapError] = useState(null);
   const [viewportSize, setViewportSize] = useState({ width: window.innerWidth, height: window.innerHeight });
 
   const mapContainerRef = useRef(null);
@@ -98,19 +151,50 @@ export default function App() {
   useEffect(() => {
     if (!selectedCity || mapRef.current) return;
 
-    // Use a clean, fast vector tile style from OpenFreeMap
-    const map = new maplibregl.Map({
-      container: mapContainerRef.current,
-      style: 'https://tiles.openfreemap.org/styles/positron', // Base vector tile style
-      center: [selectedCity.lon, selectedCity.lat],
-      zoom: 12,
-      attributionControl: false,
-      pitchWithRotate: false,
-      dragRotate: false, // keep it flat/orthographic for standard prints
-      preserveDrawingBuffer: true
-    });
+    setMapError(null);
+
+    let map;
+    try {
+      // Use a clean, fast vector tile style from OpenFreeMap
+      map = new maplibregl.Map({
+        container: mapContainerRef.current,
+        style: 'https://tiles.openfreemap.org/styles/positron', // Base vector tile style
+        center: [selectedCity.lon, selectedCity.lat],
+        zoom: 12,
+        attributionControl: false,
+        pitchWithRotate: false,
+        dragRotate: false, // keep it flat/orthographic for standard prints
+        preserveDrawingBuffer: true
+      });
+    } catch (error) {
+      console.error('Failed to initialize MapLibre GL:', error);
+      setMapError(getMapErrorMessage(error));
+
+      // MapLibre may leave a partially created canvas/container behind.
+      if (mapContainerRef.current) {
+        mapContainerRef.current.replaceChildren();
+      }
+      return;
+    }
 
     mapRef.current = map;
+
+    // Give MapLibre a moment to restore the context automatically before
+    // showing the fallback UI.
+    let contextLostTimer = null;
+    const handleContextLost = () => {
+      clearTimeout(contextLostTimer);
+      contextLostTimer = setTimeout(() => {
+        setMapError(getMapErrorMessage(new Error('WebGL context lost')));
+      }, 2000);
+    };
+    const handleContextRestored = () => {
+      clearTimeout(contextLostTimer);
+      contextLostTimer = null;
+      setMapError(null);
+    };
+    map.on('webglcontextlost', handleContextLost);
+    map.on('webglcontextrestored', handleContextRestored);
 
     map.on('load', () => {
       // 1. Add city boundary mask source & layer
@@ -170,8 +254,11 @@ export default function App() {
 
     // Clean up map lifecycle
     return () => {
-      if (mapRef.current) {
-        mapRef.current.remove();
+      clearTimeout(contextLostTimer);
+      map.off('webglcontextlost', handleContextLost);
+      map.off('webglcontextrestored', handleContextRestored);
+      map.remove();
+      if (mapRef.current === map) {
         mapRef.current = null;
       }
     };
@@ -185,6 +272,7 @@ export default function App() {
 
   // Handle City Select from Autocomplete
   const handleSelectCity = async (city) => {
+    setMapError(null);
     let resolvedCity = { ...city };
 
     // If selected suggestion is a Point node, fetch its administrative boundary polygon details
@@ -221,13 +309,12 @@ export default function App() {
   // Reset state to start over
   const handleStartOver = () => {
     setSelectedCity(null);
+    setMapError(null);
     setTheme({ ...PRESETS[0] });
     setAspectRatio('free');
     setShowMapLabels(false);
-    if (mapRef.current) {
-      mapRef.current.remove();
-      mapRef.current = null;
-    }
+    // The map is removed by the initialization effect cleanup when
+    // selectedCity changes, so it is not removed twice here.
   };
 
   // High-DPI PNG Poster Export via SVG Rasterization
@@ -239,14 +326,20 @@ export default function App() {
       // 1. Generate the master SVG string containing all elements, boundaries, and text
       const svgStr = generateSVGString(mapRef.current, theme, textProps, selectedCity.geojson);
 
-      // 2. Convert the SVG string into a high-DPI PNG Data URL using options
-      const pngDataUrl = await svgToPng(svgStr, {
+      // 2. Convert the SVG string into a high-DPI PNG Blob using options
+      const pngBlob = await svgToPng(svgStr, {
         scale: exportScale,
-        transparent: exportTransparent
+        transparent: exportTransparent,
+        maxDimension: getExportMaxDimension(mapRef.current)
       });
 
-      // 3. Trigger file download
-      triggerDownload(pngDataUrl, `${selectedCity.name.split(',')[0].toLowerCase()}-print.png`);
+      // 3. Trigger file download via an object URL (no data-URL size limit)
+      const pngUrl = URL.createObjectURL(pngBlob);
+      triggerDownload(
+        pngUrl,
+        `${selectedCity.name.split(',')[0].toLowerCase()}-print.png`,
+        true
+      );
     } catch (err) {
       console.error('PNG Export via SVG rasterization failed:', err);
       alert('PNG export failed: ' + err.message);
@@ -261,16 +354,21 @@ export default function App() {
     const svgStr = generateSVGString(mapRef.current, theme, textProps, selectedCity.geojson);
     const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    triggerDownload(url, `${selectedCity.name.split(',')[0].toLowerCase()}-vector.svg`);
+    triggerDownload(url, `${selectedCity.name.split(',')[0].toLowerCase()}-vector.svg`, true);
   };
 
-  const triggerDownload = (url, name) => {
+  const triggerDownload = (url, name, revokeObjectUrl = false) => {
     const link = document.createElement('a');
     link.href = url;
     link.download = name;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+
+    if (revokeObjectUrl) {
+      // Give the browser a moment to start the download before releasing it.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
   };
 
   return (
@@ -346,6 +444,37 @@ export default function App() {
           <div className="map-viewport">
             <div ref={mapContainerRef} className="map-canvas-container" />
           </div>
+
+          {/* Graceful fallback when WebGL is unavailable or blocked */}
+          {mapError && (
+            <div className="map-error-overlay">
+              <div className="glass-panel map-error-card">
+                <h2>{mapError.title}</h2>
+                <p>{mapError.message}</p>
+                <p className="map-error-hint">{mapError.hint}</p>
+                <div className="map-error-actions">
+                  <button
+                    className="btn-primary"
+                    onClick={() => window.location.reload()}
+                  >
+                    Reload page
+                  </button>
+                  <button
+                    className="btn-secondary"
+                    onClick={handleStartOver}
+                  >
+                    Back to search
+                  </button>
+                </div>
+                {mapError.raw && (
+                  <details className="error-details">
+                    <summary>Technical details</summary>
+                    <code>{mapError.raw}</code>
+                  </details>
+                )}
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>
